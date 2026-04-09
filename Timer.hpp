@@ -9,10 +9,35 @@ class TaskNode {
 public:
     TaskNode(Task* task) : task(task), next(nullptr), prev(nullptr), time(0) {}
 
+    void* operator new(size_t size) {
+        if (!free_list) {
+            size_t chunk_size = 1024 * 1024;
+            TaskNode* chunk = (TaskNode*)::operator new(chunk_size * sizeof(TaskNode));
+            chunks.push_back(chunk);
+            for (size_t i = 0; i < chunk_size; ++i) {
+                chunk[i].next = free_list;
+                free_list = &chunk[i];
+            }
+        }
+        TaskNode* node = free_list;
+        free_list = free_list->next;
+        return node;
+    }
+
+    void operator delete(void* ptr) {
+        if (!ptr) return;
+        TaskNode* node = static_cast<TaskNode*>(ptr);
+        node->next = free_list;
+        free_list = node;
+    }
+
 private:
     Task* task;
     TaskNode* next, *prev;
     size_t time;
+
+    inline static TaskNode* free_list = nullptr;
+    inline static std::vector<TaskNode*> chunks;
 };
 
 class TimingWheel {
@@ -75,13 +100,15 @@ public:
     TaskNode* addTask(Task* task) {
         TaskNode* node = new TaskNode(task);
         node->time = task->getFirstInterval();
-        insertTaskNode(node);
+        if (!insertTaskNode(node)) {
+            delete node;
+            return nullptr;
+        }
         return node;
     }
 
     void cancelTask(TaskNode *p) {
         if (p) {
-            // Remove from whichever wheel it is in
             if (p->prev && p->next) {
                 p->prev->next = p->next;
                 p->next->prev = p->prev;
@@ -141,7 +168,9 @@ public:
             size_t period = curr->task->getPeriod();
             if (period > 0) {
                 curr->time = period;
-                insertTaskNode(curr);
+                if (!insertTaskNode(curr)) {
+                    delete curr;
+                }
             } else {
                 delete curr;
             }
@@ -157,26 +186,29 @@ private:
     TimingWheel min_wheel;
     TimingWheel hour_wheel;
 
-    void insertTaskNode(TaskNode* node) {
+    bool insertTaskNode(TaskNode* node) {
         size_t time = node->time;
         if (time / 1 <= 60) {
             size_t target = (sec_wheel.current_slot + time / 1) % 60;
             sec_wheel.push_back(target, node);
             node->time = time;
+            return true;
         } else {
             time = time + sec_wheel.current_slot * 1;
             if (time / 60 <= 60) {
                 size_t target = (min_wheel.current_slot + time / 60) % 60;
                 min_wheel.push_back(target, node);
                 node->time = time;
+                return true;
             } else {
                 time = time + min_wheel.current_slot * 60;
                 if (time / 3600 <= 24) {
                     size_t target = (hour_wheel.current_slot + time / 3600) % 24;
                     hour_wheel.push_back(target, node);
                     node->time = time;
+                    return true;
                 } else {
-                    delete node;
+                    return false;
                 }
             }
         }
